@@ -98,23 +98,22 @@
     s = s.replace(/^### (.*)$/gm, "<h4>$1</h4>").replace(/^## (.*)$/gm, "<h3>$1</h3>").replace(/^# (.*)$/gm, "<h3>$1</h3>")
       .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
     const lines = s.split("\n");
-    let h = "", inL = false, inTbl = false, tblHeadDone = false;
+    let h = "", inL = false, inTbl = false;
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i].trim();
       if (l.startsWith("|") && l.endsWith("|")) {
         if (inL) { h += "</ul>"; inL = false; }
         const cells = l.slice(1, -1).split("|").map((c) => c.trim());
         if (cells.every((c) => /^[-:]+$/.test(c))) continue;
-        if (!inTbl) { h += "<div style='overflow-x:auto'><table class='nice-tbl'><thead><tr>" + cells.map((c) => "<th>" + c + "</th>").join("") + "</tr></thead><tbody>"; inTbl = true; tblHeadDone = true; }
+        if (!inTbl) { h += "<div style='overflow-x:auto'><table class='nice-tbl'><thead><tr>" + cells.map((c) => "<th>" + c + "</th>").join("") + "</tr></thead><tbody>"; inTbl = true; }
         else { h += "<tr>" + cells.map((c) => "<td>" + c + "</td>").join("") + "</tr>"; }
         continue;
       } else if (inTbl) {
-        h += "</tbody></table></div>"; inTbl = false; tblHeadDone = false;
+        h += "</tbody></table></div>"; inTbl = false;
       }
       if (l.startsWith("- ") || l.startsWith("* ") || /^\d+\.\s/.test(l)) {
         if (!inL) { h += "<ul>"; inL = true; }
-        const itemTxt = l.replace(/^[-*]\s+|^\d+\.\s+/, "");
-        h += "<li>" + itemTxt + "</li>";
+        h += "<li>" + l.replace(/^[-*]\s+|^\d+\.\s+/, "") + "</li>";
       } else {
         if (inL) { h += "</ul>"; inL = false; }
         if (l) h += (l.startsWith("<h3>") || l.startsWith("<h4>")) ? l : "<p style='margin:5px 0'>" + l + "</p>";
@@ -286,69 +285,85 @@
       "</div>";
   }
 
-  async function callWorkerStream(prompt, img, onChunk, preferPro) {
+  async function callWorkerJson(prompt, preferPro, img) {
     const code = storeGet("lak_access_code", "").trim();
     const pref = preferPro ? "pro" : normModel(storeGet("lak_gemini_model", "auto"));
     const parts = [{ text: prompt }];
     if (img && img.data) parts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
-
-    const res = await fetch(WORKER_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Access-Code": code },
-      body: JSON.stringify({ parts: parts, modelPref: pref, stream: true })
-    });
-
-    if (!res.ok) {
-      let errObj = {};
-      try { errObj = await res.json(); } catch (e) {}
-      const err = new Error(errObj.message || errObj.error || ("HTTP " + res.status));
-      err.code = errObj.error;
-      throw err;
-    }
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "", fullText = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line.startsWith("data:")) continue;
-        const jsonStr = line.slice(5).trim();
-        if (!jsonStr || jsonStr === "[DONE]") continue;
-        try {
-          const obj = JSON.parse(jsonStr);
-          const p = obj.candidates && obj.candidates[0] && obj.candidates[0].content && obj.candidates[0].content.parts;
-          if (p && p.length) {
-            const chunk = p.map((x) => x.text || "").join("");
-            if (chunk) { fullText += chunk; if (onChunk) onChunk(fullText); }
-          }
-        } catch (e) {}
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 38000);
+    try {
+      const res = await fetch(WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Access-Code": code },
+        body: JSON.stringify({ parts: parts, modelPref: pref, stream: false }),
+        signal: c.signal
+      });
+      const j = await res.json();
+      if (!res.ok) {
+        const err = new Error(j.message || j.error || ("HTTP " + res.status));
+        err.code = j.error;
+        throw err;
       }
-    }
-    if (!fullText) throw new Error("لم يتم استلام نص من السيرفر");
-    return fullText;
+      return j.text;
+    } finally { clearTimeout(t); }
   }
 
-  async function callWorkerJson(prompt, preferPro) {
+  async function runStreamOnce(prompt, img, onChunk, preferPro) {
     const code = storeGet("lak_access_code", "").trim();
     const pref = preferPro ? "pro" : normModel(storeGet("lak_gemini_model", "auto"));
-    const res = await fetch(WORKER_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Access-Code": code },
-      body: JSON.stringify({ parts: [{ text: prompt }], modelPref: pref, stream: false })
-    });
-    const j = await res.json();
-    if (!res.ok) {
-      const err = new Error(j.message || j.error || ("HTTP " + res.status));
-      err.code = j.error;
-      throw err;
+    const parts = [{ text: prompt }];
+    if (img && img.data) parts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 42000);
+    try {
+      const res = await fetch(WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Access-Code": code },
+        body: JSON.stringify({ parts: parts, modelPref: pref, stream: true }),
+        signal: c.signal
+      });
+      if (!res.ok) {
+        let errObj = {};
+        try { errObj = await res.json(); } catch (e) {}
+        const err = new Error(errObj.message || errObj.error || ("HTTP " + res.status));
+        err.code = errObj.error;
+        throw err;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "", fullText = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line.startsWith("data:")) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr || jsonStr === "[DONE]") continue;
+          try {
+            const obj = JSON.parse(jsonStr);
+            const p = obj.candidates && obj.candidates[0] && obj.candidates[0].content && obj.candidates[0].content.parts;
+            if (p && p.length) {
+              const chunk = p.map((x) => x.text || "").join("");
+              if (chunk) { fullText += chunk; if (onChunk) onChunk(fullText); }
+            }
+          } catch (e) {}
+        }
+      }
+      if (!fullText) throw new Error("لم يتم استلام نص من السيرفر");
+      return fullText;
+    } finally { clearTimeout(t); }
+  }
+
+  async function callWorkerStream(prompt, img, onChunk, preferPro) {
+    try {
+      return await runStreamOnce(prompt, img, onChunk, preferPro);
+    } catch (err) {
+      if (err && err.code === "FREE_LIMIT_REACHED") throw err;
+      return await callWorkerJson(prompt, false, img);
     }
-    return j.text;
   }
 
   function compressImg(file, maxSide) {
@@ -358,10 +373,10 @@
         const raw = String(r.result || ""), im = new Image();
         im.onload = () => {
           try {
-            const ms = maxSide || 1280; let w = im.width, h = im.height;
+            const ms = maxSide || 1024; let w = im.width, h = im.height;
             if (w > ms || h > ms) { if (w >= h) { h = Math.round(h * ms / w); w = ms; } else { w = Math.round(w * ms / h); h = ms; } }
             const cv = document.createElement("canvas"); cv.width = w; cv.height = h; cv.getContext("2d").drawImage(im, 0, 0, w, h);
-            const cu = cv.toDataURL("image/jpeg", 0.82), ix = cu.indexOf(",");
+            const cu = cv.toDataURL("image/jpeg", 0.78), ix = cu.indexOf(",");
             res({ mimeType: "image/jpeg", data: cu.slice(ix + 1), previewUrl: cu });
           } catch (e) { const ix = raw.indexOf(","); res({ mimeType: file.type || "image/jpeg", data: raw.slice(ix + 1), previewUrl: raw }); }
         };
@@ -382,8 +397,8 @@
   els.solverImageInput.addEventListener("change", async () => {
     const f = els.solverImageInput.files && els.solverImageInput.files[0]; if (!f) return;
     try {
-      const r = await compressImg(f, 1300); uploadedSolverImg = { mimeType: r.mimeType, data: r.data, name: f.name };
-      els.solverPreviewImg.src = r.previewUrl; els.solverImageName.textContent = f.name + " (تم ضغطها للسرعة ✓)"; els.solverPreview.style.display = "flex";
+      const r = await compressImg(f, 1024); uploadedSolverImg = { mimeType: r.mimeType, data: r.data, name: f.name };
+      els.solverPreviewImg.src = r.previewUrl; els.solverImageName.textContent = f.name + " (مضغوطة للسرعة الفائقة ✓)"; els.solverPreview.style.display = "flex";
     } catch (e) { showToast("تعذر تحميل الصورة"); }
   });
   function clrSolverImg() { uploadedSolverImg = null; els.solverImageInput.value = ""; els.solverPreview.style.display = "none"; els.solverPreviewImg.src = ""; }
@@ -421,8 +436,8 @@
   els.graderImageInput.addEventListener("change", async () => {
     const f = els.graderImageInput.files && els.graderImageInput.files[0]; if (!f) return;
     try {
-      const r = await compressImg(f, 1280); uploadedGraderImg = { mimeType: r.mimeType, data: r.data, name: f.name };
-      els.graderPreviewImg.src = r.previewUrl; els.graderImageName.textContent = f.name + " (تم ضغطها ✓)"; els.graderPreview.style.display = "flex";
+      const r = await compressImg(f, 1024); uploadedGraderImg = { mimeType: r.mimeType, data: r.data, name: f.name };
+      els.graderPreviewImg.src = r.previewUrl; els.graderImageName.textContent = f.name + " (مضغوطة ✓)"; els.graderPreview.style.display = "flex";
     } catch (e) { showToast("تعذر تحميل الصورة"); }
   });
   function clrGraderImg() { uploadedGraderImg = null; els.graderImageInput.value = ""; els.graderPreview.style.display = "none"; els.graderPreviewImg.src = ""; }
@@ -632,7 +647,7 @@
       : "أنشئ امتحانًا شاملًا مكثفًا من 15 سؤالًا (12 اختيار من متعدد + 3 مقالي قصير) على منهج (" + sName + ") لـ " + gradeLabel() + ".";
     const prompt = reqSpec + "\n" + langSpec + "\n" + noCodeInstruction(sid) + "\nأرجع JSON Array فقط بدون أي نص خارجي:\n" + '[{"type":"mcq","q":"...","opts":["...","...","...","..."],"ans":0,"exp":"..."},{"type":"essay","q":"...","model":"الإجابة النموذجية","exp":"ملاحظة"}]';
     try {
-      const raw = await callWorkerJson(prompt, false);
+      const raw = await callWorkerJson(prompt, false, null);
       const match = raw.match(/\[[\s\S]*\]/); if (!match) throw new Error("تعذر قراءة الأسئلة");
       const parsed = JSON.parse(match[0]); if (!Array.isArray(parsed) || !parsed.length) throw new Error("الأسئلة فارغة");
       parsed.forEach((it) => { if (!it.type) it.type = Array.isArray(it.opts) ? "mcq" : "essay"; });
@@ -670,7 +685,7 @@
       els.testResultCard.style.display = "block"; els.testResultCard.innerHTML = "<p>⏳ جاري تصحيح الأسئلة المقالية...</p>";
       try {
         const gPrompt = "صحح إجابات الطالب المقالية بدقة (كل سؤال من 2 درجة) بدون رموز LaTeX. أرجع JSON فقط:\n" + '[{"idx":0,"score":2,"feedback":"..."}]\n' + JSON.stringify(payload);
-        const raw = await callWorkerJson(gPrompt, false);
+        const raw = await callWorkerJson(gPrompt, false, null);
         const m = raw.match(/\[[\s\S]*\]/);
         if (m) {
           const arr = JSON.parse(m[0]);
