@@ -3,7 +3,8 @@
   const D = window.LAK_DATA;
   if (!D) { alert("خطأ في تحميل data.js"); return; }
 
-  const API_URL = "https://lak-api-server-8ndh.vercel.app/api";
+  const WORKER_URL = "https://lak-api-server-8ndh.vercel.app/api";
+const API_URL = WORKER_URL;
   const WA_NUMBER = "201119933691";
 
   const mem = {};
