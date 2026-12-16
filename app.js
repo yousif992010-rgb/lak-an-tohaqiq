@@ -4,7 +4,7 @@
   if (!D) { alert("خطأ في تحميل data.js"); return; }
 
   const WORKER_URL = "https://lak-api-server-8ndh.vercel.app/api";
-const API_URL = WORKER_URL;
+  const API_URL = WORKER_URL;
   const WA_NUMBER = "201119933691";
 
   const mem = {};
@@ -291,12 +291,12 @@ const API_URL = WORKER_URL;
     const pref = preferPro ? "pro" : normModel(storeGet("lak_gemini_model", "auto"));
     const parts = [{ text: prompt }];
     if (img && img.data) parts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
-    const c = new AbortController(), t = setTimeout(() => c.abort(), 38000);
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 90000);
     try {
       const res = await fetch(WORKER_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Access-Code": code },
-        body: JSON.stringify({ parts: parts, modelPref: pref, stream: false }),
+        body: JSON.stringify({ parts: parts, modelPref: pref, stream: false, code: code }),
         signal: c.signal
       });
       const j = await res.json();
@@ -306,6 +306,9 @@ const API_URL = WORKER_URL;
         throw err;
       }
       return j.text;
+    } catch (e) {
+      if (e && e.name === "AbortError") throw new Error("استغرق السيرفر وقتًا طويلاً، حاول مرة أخرى");
+      throw e;
     } finally { clearTimeout(t); }
   }
 
@@ -314,14 +317,25 @@ const API_URL = WORKER_URL;
     const pref = preferPro ? "pro" : normModel(storeGet("lak_gemini_model", "auto"));
     const parts = [{ text: prompt }];
     if (img && img.data) parts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
-    const c = new AbortController(), t = setTimeout(() => c.abort(), 42000);
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 90000);
     try {
       const res = await fetch(WORKER_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Access-Code": code },
-        body: JSON.stringify({ parts: parts, modelPref: pref, stream: true }),
+        body: JSON.stringify({ parts: parts, modelPref: pref, stream: false, code: code }),
         signal: c.signal
       });
+      const ct = res.headers.get("content-type") || "";
+      if (ct.indexOf("application/json") !== -1) {
+        const j = await res.json();
+        if (!res.ok || !j.ok) {
+          const err = new Error(j.message || j.error || ("HTTP " + res.status));
+          err.code = j.error;
+          throw err;
+        }
+        if (onChunk && j.text) onChunk(j.text);
+        return j.text;
+      }
       if (!res.ok) {
         let errObj = {};
         try { errObj = await res.json(); } catch (e) {}
@@ -355,16 +369,14 @@ const API_URL = WORKER_URL;
       }
       if (!fullText) throw new Error("لم يتم استلام نص من السيرفر");
       return fullText;
+    } catch (e) {
+      if (e && e.name === "AbortError") throw new Error("استغرق السيرفر وقتًا طويلاً، حاول مرة أخرى");
+      throw e;
     } finally { clearTimeout(t); }
   }
 
   async function callWorkerStream(prompt, img, onChunk, preferPro) {
-    try {
-      return await runStreamOnce(prompt, img, onChunk, preferPro);
-    } catch (err) {
-      if (err && err.code === "FREE_LIMIT_REACHED") throw err;
-      return await callWorkerJson(prompt, false, img);
-    }
+    return await runStreamOnce(prompt, img, onChunk, preferPro);
   }
 
   function compressImg(file, maxSide) {
